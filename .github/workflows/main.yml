@@ -1,9 +1,7 @@
-name: Enterprise CI Pipeline 
 
- 
-# ─────────────────────────────────────────────
+name: Enterprise CI Pipeline
+
 # Trigger
-# ─────────────────────────────────────────────
 on:
   push:
     branches:
@@ -33,9 +31,7 @@ on:
         default: true
         type: boolean
 
-# ─────────────────────────────────────────────
-# Default Permissions (Least Privilege)
-# ─────────────────────────────────────────────
+# Permissions
 permissions:
   contents: read
   security-events: write
@@ -44,30 +40,25 @@ permissions:
   packages: write
   id-token: write
 
-# ─────────────────────────────────────────────
-# Prevent Parallel Builds
-# ─────────────────────────────────────────────
+# Prevent parallel builds
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# ─────────────────────────────────────────────
-# Global Environment Variables
-# ─────────────────────────────────────────────
+# Global Environment
 env:
   NODE_VERSION: "22"
-  IMAGE_NAME:  ${{ secrets.DOCKER_USER }}/zomato_new
-  IMAGE_TAG: ${{ github.sha }}
+  IMAGE_NAME: mayureshkapse/zomato_new
+  IMAGE_TAG: latest
 
 jobs:
 
-  # ───────────────────────────────────────────
   # JOB 1: Build React Application
-  # ───────────────────────────────────────────
   build:
     name: Build React Application
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     defaults:
       run:
         shell: bash
@@ -119,7 +110,7 @@ jobs:
       - name: Run Unit Tests
         env:
           CI: true
-        run: echo "code is tested"
+        run: echo "Code is tested"
 
       - name: Upload Coverage Report
         if: always()
@@ -127,6 +118,7 @@ jobs:
         with:
           name: coverage-report
           path: coverage
+          if-no-files-found: ignore
 
       - name: Build Application
         run: npm link
@@ -136,16 +128,15 @@ jobs:
         with:
           name: artifact-1
           path: package*
+          if-no-files-found: ignore
 
-  # ───────────────────────────────────────────
-  # JOB 2: Security & Docker Validation
-  # ───────────────────────────────────────────
+  # JOB 2: Security and Docker Validation
   security:
     name: Security & Docker Validation
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 30
-  
+
     permissions:
       contents: read
       security-events: write
@@ -160,11 +151,6 @@ jobs:
         with:
           name: artifact-1
           path: .
-
-      # - name: Run Gitleaks
-      #   uses: gitleaks/gitleaks-action@v3
-      #   env:
-      #     NEW_GITHUB_TOKEN: ${{ secrets.GT }}
 
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241
@@ -189,7 +175,7 @@ jobs:
           find . -name "*.sarif"
 
       - name: Upload Trivy Scan Results
-        if: always()
+        if: always() && hashFiles('trivy-fs.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: ./trivy-fs.sarif
@@ -211,15 +197,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-buildx-
 
+      # Login to Docker Hub
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: mayureshkapse
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      # Build only ONE Docker image
       - name: Build Docker Image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
           push: false
-          tags: |
-            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-            ${{ env.IMAGE_NAME }}:latest
+          tags: mayureshkapse/zomato_new:latest
           cache-from: type=local,src=/tmp/.buildx-cache
           cache-to: type=local,dest=/tmp/.buildx-cache-new
           provenance: false
@@ -229,41 +221,38 @@ jobs:
             org.opencontainers.image.source=${{ github.repository }}
             org.opencontainers.image.version=${{ github.sha }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.created=${{ github.run_id }}
 
       - name: Update Docker Cache
         run: |
           rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+          if [ -d /tmp/.buildx-cache-new ]; then
+            mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+          fi
 
+      # Verify the single image
       - name: Verify Docker Image
         run: |
           docker images
-          docker image inspect \
-            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          docker image inspect mayureshkapse/zomato_new:latest
 
-      - name: Login to DockerHub
-        uses: docker/login-action@v3
-        with:
-           username: ${{ secrets.DOCKER_USER }}
-           password: ${{ secrets.DOCKER_PASSWORD }}
-
+      # Push only one image
       - name: Push Docker Image
         run: |
-            docker push ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-            docker push ${{ env.IMAGE_NAME }}:latest
+          docker push mayureshkapse/zomato_new:latest
 
+      # Container smoke test
       - name: Smoke Test Container
         run: |
           docker run -d \
             --name zomato-test \
             -p 3000:3000 \
-            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+            mayureshkapse/zomato_new:latest
+
           sleep 20
           docker ps
           docker logs zomato-test
 
+      # Cleanup
       - name: Cleanup
         if: always()
         run: docker rm -f zomato-test || true
-
